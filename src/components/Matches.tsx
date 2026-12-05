@@ -2,7 +2,7 @@ import { SampleCard } from './Sample'
 import { useState } from 'react'
 import { Match, MatchType, TierFilter, AttendanceStatus, MemberLevel, UserRole } from '../types'
 import { generateSingles, generateDoubles } from '../algorithm'
-import { splitPlayers, joinPlayers } from '../matchUtils'
+import { splitPlayers, joinPlayers, findSpaceVariantNames } from '../matchUtils'
 
 interface Props {
   attendance: Record<string, AttendanceStatus>
@@ -17,6 +17,19 @@ interface Props {
   onUpdateScore: (i: number, side: 1 | 2, val: string) => void
   onUpdateStatus: (i: number, val: Match['status']) => void
   onUpdateCourts: (n: number) => void
+}
+
+// 試合の並びをラウンドに分ける。コート番号が前の試合より大きくなければ、次のラウンドの始まりとみなす。
+// 生成側がコート数より少ない試合でラウンドを閉じても、区切りがずれない。
+// 以前のデータはコート番号が 1, 2, 1, 2… と並んでいるので、これまでと同じ区切りになる
+function groupIntoRounds(matches: Match[]): { start: number; round: Match[] }[] {
+  const rounds: { start: number; round: Match[] }[] = []
+  matches.forEach((m, i) => {
+    const last = rounds[rounds.length - 1]
+    if (last && m.court > matches[i - 1].court) last.round.push(m)
+    else rounds.push({ start: i, round: [m] })
+  })
+  return rounds
 }
 
 export function Matches({ attendance, memberLevels, matches, courts, role, ownerNames, maskMap, isActivityEnded, onGenerate, onUpdateScore, onUpdateStatus, onUpdateCourts }: Props) {
@@ -56,6 +69,14 @@ export function Matches({ attendance, memberLevels, matches, courts, role, owner
     const pool = getPool()
     if (pool.length < 2) { alert('対象メンバーが2人以上いません。'); return }
 
+    // 空白の違いだけの同じ名前（「山田 一郎」と「山田一郎」など）は、同じ人が2人分の出欠で入っている可能性が高い。
+    // そのまま組むと、同じ人が1試合に2回入ることがあるので、生成を止めて知らせる
+    const variants = findSpaceVariantNames(pool)
+    if (variants.length > 0) {
+      alert(`空白の違いだけの同じ名前が、参加者に重なって入っています。\n${variants.map(g => g.join(' と ')).join('\n')}\n\n同じ人であれば、出欠からどちらか一方を消してから生成してください。`)
+      return
+    }
+
     const isNoneMode = matchType === 'singles'
       ? singlesMode === 'none'
       : doublesMode === 'none'
@@ -72,8 +93,8 @@ export function Matches({ attendance, memberLevels, matches, courts, role, owner
       : generateDoubles(opts)
 
     if (!result) return
-    const withCourts = result.map((m, i) => ({ ...m, court: (i % courts) + 1 }))
-    onGenerate(withCourts)
+    // コート番号は生成側が、ラウンドの中の順番として付けている
+    onGenerate(result)
     setSettingsOpen(false)  // 生成後は設定を折りたたむ
   }
 
@@ -201,7 +222,7 @@ export function Matches({ attendance, memberLevels, matches, courts, role, owner
           <div style={{ marginBottom: '1rem' }}>
             {[
               { key: 'equal', label: '均等にする', val: ruleEqual, set: setRuleEqual, detail: detailEqual, setDetail: setDetailEqual, desc: '全員の試合数が同じになるように生成します。均等にできない試合数が指定された場合は警告を表示します。' },
-              { key: 'consec', label: '連続不可にする', val: ruleConsec, set: setRuleConsec, detail: detailConsec, setDetail: setDetailConsec, desc: '同じ人が連続して試合しないように生成します。コート数に対して人数がちょうどの場合は自動的に緩和されます。' },
+              { key: 'consec', label: '連続不可にする', val: ruleConsec, set: setRuleConsec, detail: detailConsec, setDetail: setDetailConsec, desc: '同じ人ができるだけ連続して試合しないように生成します。休んでいた人を優先して入れ、人数が足りずにコートが埋まらないときだけ、連続して入る人が出ます。' },
             ].map(r => (
               <div className="rule-toggle-row" key={r.key}>
                 <div>
@@ -243,10 +264,8 @@ export function Matches({ attendance, memberLevels, matches, courts, role, owner
       {matches.length === 0 ? (
         <div className="empty">試合がありません</div>
       ) : (
-        // courts 数ごとに1ラウンドとしてグループ化する
-        Array.from({ length: Math.ceil(matches.length / courts) }, (_, ri) => {
-          const start  = ri * courts
-          const round  = matches.slice(start, start + courts)
+        // 生成時に付けたコート番号（ラウンドの中の順番）でラウンドに分ける
+        groupIntoRounds(matches).map(({ start, round }, ri) => {
           const allDone   = round.every(m => m.status === 'done')
           const anyPlay   = round.some(m => m.status === 'playing')
           return (

@@ -5,7 +5,7 @@ import { hashPassword, createAuthAccount } from '../auth'
 import { UserRecord, MemberLevel, GuestUserRecord, ChouseisanEntry, Match } from '../types'
 import { AdminSchedule } from './AdminSchedule'
 import { BACKUP_ROOT, GuestBackup, nextCleanupAt, readNode } from '../guestBackup'
-import { matchHasPlayer, isValidPlayerName, isSampleName, INVALID_NAME_MESSAGE } from '../matchUtils'
+import { matchHasPlayer, isValidPlayerName, isSampleName, INVALID_NAME_MESSAGE, stripNameSpaces } from '../matchUtils'
 
 const INITIAL_PASSWORD = 'nicesoul'
 const MAX_ADMIN = 4
@@ -147,7 +147,8 @@ export function Admin({ currentRole }: Props) {
   }
 
   const handleIssueId = async () => {
-    const trimmedName = newName.trim()
+    // 表記ゆれで同じ人が別人にならないよう、登録する名前から空白を消す
+    const trimmedName = stripNameSpaces(newName.trim())
     if (!trimmedName) { setNameError('名前を入力してください'); return }
     if (!isValidPlayerName(trimmedName)) { setNameError(INVALID_NAME_MESSAGE); return }
     setNameError('')
@@ -208,7 +209,7 @@ export function Admin({ currentRole }: Props) {
   }
 
   const handleSaveName = async (entry: UserEntry) => {
-    const trimmed = editingName.trim()
+    const trimmed = stripNameSpaces(editingName.trim())
     if (!trimmed) return
     if (!isValidPlayerName(trimmed)) { alert(INVALID_NAME_MESSAGE); return }
     await update(ref(db, `${ROOT}/users/${entry.id}`), { name: trimmed })
@@ -268,7 +269,8 @@ export function Admin({ currentRole }: Props) {
     const lines = text.replace(/^﻿/, '').replace(/\r/g, '').split('\n').map(l => l.trim()).filter(Boolean)
     const rows: CsvRow[] = []
     for (const line of lines) {
-      const [name, levelStr] = line.split(',').map(s => s.trim())
+      const [rawName, levelStr] = line.split(',').map(s => s.trim())
+      const name = stripNameSpaces(rawName ?? '')
       if (!name || name === '名前') continue
       if (!isValidPlayerName(name)) return { rows: [], error: `「${name}」: ${INVALID_NAME_MESSAGE}` }
       const level: MemberLevel = levelStr === '経験者' ? 'exp' : 'nov'

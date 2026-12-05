@@ -1,6 +1,7 @@
 import { SampleCard } from './Sample'
 import { useState } from 'react'
 import { AuthUser, AppState, AttendanceStatus } from '../types'
+import { stripNameSpaces } from '../matchUtils'
 
 interface Props {
   authUser: AuthUser
@@ -89,7 +90,8 @@ export function Home({ authUser, state, isManagementOnly, isActivityEnded, onSub
             style={{ marginTop: '1rem', width: '100%' }}
             onClick={() => {
               if (!guestInput.trim()) { setGuestError('名前を入力してください'); return }
-              onGuestRegister?.(guestInput.trim())
+              // 表記ゆれで同じ人が別人にならないよう、登録する名前から空白を消す
+              onGuestRegister?.(stripNameSpaces(guestInput.trim()))
             }}
           >
             登録する

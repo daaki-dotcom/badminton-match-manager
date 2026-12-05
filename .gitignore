@@ -12,3 +12,6 @@ firebase-debug.log
 
 # 動作確認用テストアカウントの情報（ローカルのみ・絶対にコミットしない）
 docs/local_test_account.md
+
+# 検証スクリプトの全条件の結果（容量が大きいため。node scripts/verify-matches.mjs で作り直せる）
+docs/verify/*.json

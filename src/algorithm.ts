@@ -90,42 +90,39 @@ function buildSinglesRounds(
     }
 
     for (let slot = 0; slot < courts && generated.length + round.length < targetTotal; slot++) {
-      // パス1：連続不可 + 均等 + 同ラウンド重複なし
+      // 条件を厳しい順に試し、最初に見つかった組を使う。
+      // consec：前のラウンドに出た人を避けるか
+      // equal：均等ルールONのとき、both = 2人とも出場回数が最少 / one = どちらか1人が最少 / none = 問わない
+      // 「one」だけだと、最少の人と多く出ている人の組を許してしまい、合計試合数の指定で回数がそろわない。
+      // そこで、1人あたりの上限（limitPer）がないときは、先に「both」を試す。
+      // 上限があるときは上限が回数をそろえるので「both」は使わない（使うと終盤の相手が偏り、連続出場が増えるため）
+      const useBoth = limitPer === 0
+      const passes: { consec: boolean; equal: 'both' | 'one' | 'none' }[] = [
+        ...(useBoth ? [{ consec: true, equal: 'both' as const }] : []),   // パス1a：連続不可 + 均等（2人とも最少）
+        { consec: true,  equal: 'one' },                                  // パス1b：連続不可 + 均等（1人が最少）
+        ...(useBoth ? [{ consec: false, equal: 'both' as const }] : []),  // パス2a：連続不可を緩和
+        { consec: false, equal: 'one' },                                  // パス2b
+        { consec: false, equal: 'none' },                                 // パス3：均等も緩和
+      ]
+      const equalOk = (c: { p1: string; p2: string }, level: 'both' | 'one' | 'none') => {
+        if (!ruleEqual || level === 'none') return true
+        const a = playCount[c.p1] === minCount
+        const b = playCount[c.p2] === minCount
+        return level === 'both' ? a && b : a || b
+      }
       let found = false
-      for (let i = 0; i < remaining.length; i++) {
-        const c = remaining[i]
-        if (usedThisRound.has(c.p1) || usedThisRound.has(c.p2)) continue
-        if (prevRoundPlayers.has(c.p1) || prevRoundPlayers.has(c.p2)) continue
-        if (limitPer > 0 && (playCount[c.p1] >= limitPer || playCount[c.p2] >= limitPer)) continue
-        if (ruleEqual && playCount[c.p1] > minCount && playCount[c.p2] > minCount) continue
-        remaining.splice(i, 1)
-        round.push(c); usedThisRound.add(c.p1); usedThisRound.add(c.p2)
-        found = true; break
-      }
-
-      // パス2：連続不可緩和
-      if (!found) {
+      for (const pass of passes) {
         for (let i = 0; i < remaining.length; i++) {
           const c = remaining[i]
           if (usedThisRound.has(c.p1) || usedThisRound.has(c.p2)) continue
+          if (pass.consec && (prevRoundPlayers.has(c.p1) || prevRoundPlayers.has(c.p2))) continue
           if (limitPer > 0 && (playCount[c.p1] >= limitPer || playCount[c.p2] >= limitPer)) continue
-          if (ruleEqual && playCount[c.p1] > minCount && playCount[c.p2] > minCount) continue
+          if (!equalOk(c, pass.equal)) continue
           remaining.splice(i, 1)
           round.push(c); usedThisRound.add(c.p1); usedThisRound.add(c.p2)
           found = true; break
         }
-      }
-
-      // パス3：均等緩和
-      if (!found) {
-        for (let i = 0; i < remaining.length; i++) {
-          const c = remaining[i]
-          if (usedThisRound.has(c.p1) || usedThisRound.has(c.p2)) continue
-          if (limitPer > 0 && (playCount[c.p1] >= limitPer || playCount[c.p2] >= limitPer)) continue
-          remaining.splice(i, 1)
-          round.push(c); usedThisRound.add(c.p1); usedThisRound.add(c.p2)
-          found = true; break
-        }
+        if (found) break
       }
       if (!found) break
     }
@@ -149,7 +146,11 @@ function buildSinglesRounds(
   }
 
   if (!generated.length) { alert('条件を満たす組み合わせが見つかりませんでした。'); return null }
-  return generated.map(c => ({ ...c, s1: '', s2: '', status: 'wait' as const, court: 0 }))
+  // 画面がラウンドの区切りを正しく復元できるように、ラウンドの中の順番（1から）をコート番号として付ける。
+  // コート数より少ない試合で閉じたラウンドがあっても、画面は「コート番号が1に戻ったら次のラウンド」とまとめる
+  return rounds.flatMap(r =>
+    r.map((c, i) => ({ ...c, s1: '', s2: '', status: 'wait' as const, court: i + 1 })),
+  )
 }
 
 // ── ダブルス ──
@@ -193,54 +194,68 @@ export function generateDoubles(opts: GenerateOptions): Match[] | null {
     }
 
     const phase1Done = pool.every(p => playCount[p] >= 1)
-    const prevRoundPairs = rounds.length > 0
-      ? rounds[rounds.length - 1].map(m => [splitPlayers(m.p1), splitPlayers(m.p2)])
-      : []
+    // 直前のラウンドのペア。名前の並び順に依存しないよう、pKey（並べ替えて連結したもの）で持つ
+    const prevRoundPairKeys = new Set<string>(
+      rounds.length > 0
+        ? rounds[rounds.length - 1].flatMap(m => [splitPlayers(m.p1), splitPlayers(m.p2)]).map(t => pKey(t[0], t[1]))
+        : [],
+    )
 
     for (let slot = 0; slot < courts && generated.length + round.length < maxGames; slot++) {
+      // 出場回数の少ない人から優先する（同じ回数の中はランダム）
       const candidates = shuffle(pool)
         .filter(p => !usedThisRound.has(p))
         .sort((a, b) => playCount[a] - playCount[b])
 
       if (candidates.length < 4) break
 
-      let bestMatch: { t1: string[]; t2: string[] } | null = null
+      // 候補の並びから、条件を満たす最初の4人と組み方を探す
+      const search = (list: string[], avoidConsec: boolean): { t1: string[]; t2: string[] } | null => {
+        for (let ai = 0; ai < list.length; ai++) {
+          for (let bi = ai + 1; bi < list.length; bi++) {
+            for (let ci = bi + 1; ci < list.length; ci++) {
+              for (let di = ci + 1; di < list.length; di++) {
+                const four = [list[ai], list[bi], list[ci], list[di]]
 
-      for (let ai = 0; ai < candidates.length && !bestMatch; ai++) {
-        for (let bi = ai + 1; bi < candidates.length && !bestMatch; bi++) {
-          for (let ci = bi + 1; ci < candidates.length && !bestMatch; ci++) {
-            for (let di = ci + 1; di < candidates.length && !bestMatch; di++) {
-              const four = [candidates[ai], candidates[bi], candidates[ci], candidates[di]]
+                if (avoidConsec && four.some(p => prevRoundPlayers.has(p))) continue
 
-              if (!relaxConsec && ruleConsec && four.some(p => prevRoundPlayers.has(p))) continue
+                const opts2 = [
+                  { t1: [four[0], four[1]], t2: [four[2], four[3]] },
+                  { t1: [four[0], four[2]], t2: [four[1], four[3]] },
+                  { t1: [four[0], four[3]], t2: [four[1], four[2]] },
+                ]
 
-              const opts2 = [
-                { t1: [four[0], four[1]], t2: [four[2], four[3]] },
-                { t1: [four[0], four[2]], t2: [four[1], four[3]] },
-                { t1: [four[0], four[3]], t2: [four[1], four[2]] },
-              ]
+                const validOpts = opts2.filter(o => {
+                  if (!phase1Done) {
+                    return getPair(o.t1[0], o.t1[1]) === 0 && getPair(o.t2[0], o.t2[1]) === 0
+                  } else {
+                    return !prevRoundPairKeys.has(pKey(o.t1[0], o.t1[1])) && !prevRoundPairKeys.has(pKey(o.t2[0], o.t2[1]))
+                  }
+                })
 
-              const validOpts = opts2.filter(o => {
-                if (!phase1Done) {
-                  return getPair(o.t1[0], o.t1[1]) === 0 && getPair(o.t2[0], o.t2[1]) === 0
-                } else {
-                  return !prevRoundPairs.some(([lp1, lp2]) =>
-                    (lp1[0] === o.t1[0] && lp1[1] === o.t1[1]) || (lp1[0] === o.t2[0] && lp1[1] === o.t2[1]) ||
-                    (lp2[0] === o.t1[0] && lp2[1] === o.t1[1]) || (lp2[0] === o.t2[0] && lp2[1] === o.t2[1])
-                  )
-                }
-              })
+                if (validOpts.length === 0) continue
 
-              if (validOpts.length === 0) continue
-
-              validOpts.sort((a, b) =>
-                (getPair(a.t1[0], a.t1[1]) + getPair(a.t2[0], a.t2[1])) -
-                (getPair(b.t1[0], b.t1[1]) + getPair(b.t2[0], b.t2[1]))
-              )
-              bestMatch = validOpts[0]
+                validOpts.sort((a, b) =>
+                  (getPair(a.t1[0], a.t1[1]) + getPair(a.t2[0], a.t2[1])) -
+                  (getPair(b.t1[0], b.t1[1]) + getPair(b.t2[0], b.t2[1]))
+                )
+                return validOpts[0]
+              }
             }
           }
         }
+        return null
+      }
+
+      const strictConsec = !relaxConsec && ruleConsec
+      // 1. 連続不可の条件で探す
+      let bestMatch = search(candidates, strictConsec)
+      // 2. 見つからなければ、コートを空けないために連続を許す。
+      //    そのときも、前のラウンドで休んでいた人を先に並べて、連続する人をできるだけ少なくする
+      if (!bestMatch && strictConsec) {
+        const restedFirst = [...candidates].sort((a, b) =>
+          Number(prevRoundPlayers.has(a)) - Number(prevRoundPlayers.has(b)) || playCount[a] - playCount[b])
+        bestMatch = search(restedFirst, false)
       }
 
       if (!bestMatch) { failStreak++; break }
@@ -250,7 +265,8 @@ export function generateDoubles(opts: GenerateOptions): Match[] | null {
       bestMatch.t1.forEach(p => { playCount[p]++; usedThisRound.add(p) })
       bestMatch.t2.forEach(p => { playCount[p]++; usedThisRound.add(p) })
 
-      round.push({ p1: joinPlayers(bestMatch.t1), p2: joinPlayers(bestMatch.t2), s1: '', s2: '', status: 'wait', court: 0 })
+      // ラウンドの中の順番（1から）をコート番号として付ける（シングルスと同じ理由）
+      round.push({ p1: joinPlayers(bestMatch.t1), p2: joinPlayers(bestMatch.t2), s1: '', s2: '', status: 'wait', court: round.length + 1 })
       failStreak = 0
     }
 

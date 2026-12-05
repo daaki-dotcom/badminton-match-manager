@@ -3,6 +3,7 @@ import { ref, update } from 'firebase/database'
 import { db, ROOT } from '../firebase'
 import { changeOwnPassword } from '../auth'
 import { AuthUser } from '../types'
+import { stripNameSpaces } from '../matchUtils'
 
 interface Props {
   authUser: AuthUser
@@ -27,7 +28,8 @@ export function SettingsModal({ authUser, onClose, onNameChange }: Props) {
   const [loading, setLoading]       = useState(false)
 
   const handleSaveName = async () => {
-    const trimmed = nameVal.trim()
+    // 表記ゆれで同じ人が別人にならないよう、登録する名前から空白を消す
+    const trimmed = stripNameSpaces(nameVal.trim())
     if (!trimmed) { setNameError('名前を入力してください'); return }
     setLoading(true)
     await update(ref(db, `${ROOT}/users/${authUser.userId}`), { name: trimmed })
