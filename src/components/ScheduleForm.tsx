@@ -4,7 +4,7 @@ import { db, ROOT } from '../firebase'
 import { hashPassword, generateGuestId, createAuthAccount } from '../auth'
 import { ChouseisanEntry, AttendanceStatus, MemberLevel, UserRecord, GuestUserRecord } from '../types'
 import { tryConsumeSubmit } from '../rateLimit'
-import { isValidPlayerName, INVALID_NAME_MESSAGE } from '../matchUtils'
+import { isValidPlayerName, INVALID_NAME_MESSAGE, resolvePlayerName } from '../matchUtils'
 
 const INITIAL_PASSWORD = 'boldbad'
 const SYMBOL: Record<AttendanceStatus, string> = { yes: '○', no: '✕', undecided: '△', '': '？' }
@@ -82,6 +82,9 @@ export function ScheduleForm({ onBack }: Props) {
     const now = Date.now()
     const normalized = normalize(name)
     const isMember = memberNames.some(n => normalize(n) === normalized)
+    // 出欠などに書き込む名前。部員なら登録済みの名前（空白の有無も登録どおり）、ゲストなら空白を除いた名前にする。
+    // 入力どおりに書き込むと、「山田 一郎」で登録された部員が「山田一郎」と入力したときに別人として2人分になるため
+    const savedName = resolvePlayerName(name, isMember ? memberNames : [])
     const finalAnswers: Record<string, AttendanceStatus> = {}
     dateKeys.forEach(k => { finalAnswers[k] = answerFor(k) })
 
@@ -93,8 +96,8 @@ export function ScheduleForm({ onBack }: Props) {
     if (isMember) {
       // 正規部員：出欠のみ反映、レベルは上書きしない
       if (mode === 'single') {
-        await update(ref(db, `${ROOT}/attendance`), { [name.trim()]: finalAnswers.single })
-        await update(ref(db, `${ROOT}/attendanceComments`), { [name.trim()]: comment })
+        await update(ref(db, `${ROOT}/attendance`), { [savedName]: finalAnswers.single })
+        await update(ref(db, `${ROOT}/attendanceComments`), { [savedName]: comment })
         msg = '既存の会員情報に出欠を反映しました。レベルはログイン後にのみ変更できます。'
       } else {
         msg = '回答を受け付けました。日程確定後に反映されます。'
@@ -102,15 +105,15 @@ export function ScheduleForm({ onBack }: Props) {
     } else {
       // ゲスト
       if (mode === 'single') {
-        await update(ref(db, `${ROOT}/attendance`), { [name.trim()]: finalAnswers.single })
-        await update(ref(db, `${ROOT}/attendanceComments`), { [name.trim()]: comment })
-        await update(ref(db, `${ROOT}/memberLevels`), { [name.trim()]: level })
+        await update(ref(db, `${ROOT}/attendance`), { [savedName]: finalAnswers.single })
+        await update(ref(db, `${ROOT}/attendanceComments`), { [savedName]: comment })
+        await update(ref(db, `${ROOT}/memberLevels`), { [savedName]: level })
         if (finalAnswers.single === 'yes') {
           const guestId = generateGuestId()
           await createAuthAccount(guestId, INITIAL_PASSWORD)
           const hash = await hashPassword(INITIAL_PASSWORD)
           await set(ref(db, `${ROOT}/guestUsers/${guestId}`), {
-            passwordHash: hash, name: name.trim(),
+            passwordHash: hash, name: savedName,
           } satisfies GuestUserRecord)
           linkedGuestId = guestId
           newIssuedId = guestId
@@ -125,7 +128,7 @@ export function ScheduleForm({ onBack }: Props) {
           await createAuthAccount(guestId, INITIAL_PASSWORD)
           const hash = await hashPassword(INITIAL_PASSWORD)
           await set(ref(db, `${ROOT}/guestUsers/${guestId}`), {
-            passwordHash: hash, name: name.trim(), pending: true,
+            passwordHash: hash, name: savedName, pending: true,
           } satisfies GuestUserRecord)
           linkedGuestId = guestId
           newIssuedId = guestId
@@ -138,7 +141,7 @@ export function ScheduleForm({ onBack }: Props) {
 
     const entry: ChouseisanEntry = {
       id,
-      name: name.trim(),
+      name: savedName,
       memberType: isMember ? 'member' : 'guest',
       level,
       comment,
